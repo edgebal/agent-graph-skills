@@ -22,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 STATE = Path(".graph")
@@ -31,6 +32,11 @@ SEAL = STATE / "seal.json"
 RESULTS = STATE / "results"
 NOTES = STATE / "notes"
 CONSTRAINTS = STATE / "constraints.md"
+PROPOSED = STATE / "proposed.md"
+UNSOLVED = STATE / "unsolved.md"
+SETUP_DONE = STATE / "setup.json"
+CARRIED = STATE / "carried.json"
+SETUP_TIMEOUT_S = 1800
 
 OK, NO, HUMAN, STATE_ERR = 0, 1, 2, 64
 LANES = ("contained", "wide", "closed")
@@ -43,6 +49,7 @@ DEFAULT_CONFIG = {
     "max_rounds": 3,
     "check_timeout_s": 600,
     "suite": None,
+    "setup": None,
     "wide_paths": [],
     "closed_paths": ["**/migrations/**", "**/*.sql", ".github/**", "**/.env*"],
     "ignored_paths": ["**/__pycache__/**", "**/*.pyc", ".pytest_cache/**", "**/node_modules/**"],
@@ -412,8 +419,91 @@ def cmd_abandon(_args) -> int:
     return OK
 
 
+def home_state() -> Path | None:
+    """The main checkout's .graph/ when this checkout is a linked worktree, else None.
+
+    Each worktree holds its own run. What has to outlive a worktree (rules,
+    proposals, the record of the run) is kept in the main checkout: the home.
+    """
+    rc, out = git("worktree", "list", "--porcelain")
+    first = out.split("\n\n")[0].splitlines() if rc == 0 else []
+    if not first or not first[0].startswith("worktree ") or "bare" in first:
+        return None
+    main = Path(first[0][len("worktree "):])
+    try:
+        if os.path.samefile(main, os.getcwd()):
+            return None
+    except OSError:
+        return None
+    return main / STATE.name
+
+
+def text_hash(path: Path) -> str:
+    """Content hash that ignores line endings, which git may rewrite per checkout."""
+    return sha(path.read_bytes().replace(b"\r\n", b"\n")) if path.is_file() else "absent"
+
+
+def sync_from_home(home: Path, fresh: bool) -> None:
+    """Bring the home's rules into this worktree without overriding anyone.
+
+    Config and constraints: copied when missing here. A copy made earlier and
+    untouched since is copied again at the start of a new run, so rules promoted
+    at home keep arriving. Any other copy (one git tracks, one edited here)
+    stays, and a difference from the home's is said out loud: a worktree that
+    silently runs on older rules, or without the setup command, fails for
+    reasons nobody can see.
+
+    Proposals and unsolved units: copied once. Their sizes mark what the home
+    already knows, so `carry` sends back only what this worktree adds.
+    """
+    first = not CARRIED.exists()
+    carried = read_json(CARRIED, {}) or {}
+    seeded = carried.setdefault("seeded", {})
+    for f in (CONFIG, CONSTRAINTS):
+        src = home / f.name
+        if not src.is_file():
+            continue
+        mine, theirs = text_hash(f), text_hash(src)
+        untouched = seeded.get(f.name) == mine
+        if not f.exists() or (fresh and untouched and mine != theirs):
+            shutil.copyfile(src, f)
+            seeded[f.name] = theirs
+            print(f"{f.as_posix()} copied from the main checkout")
+        elif mine != theirs:
+            print(f"note for the person: {f.as_posix()} differs from the main checkout's copy, and this "
+                  "worktree keeps its own. If the main checkout holds the newer one, commit it there and "
+                  "merge, or copy it here.")
+    if first:
+        for f in (PROPOSED, UNSOLVED):
+            src = home / f.name
+            if not f.exists() and src.is_file():
+                shutil.copyfile(src, f)
+                print(f"{f.as_posix()} copied from the main checkout")
+            carried[f.name] = f.stat().st_size if f.is_file() else 0
+    write_json(CARRIED, carried)
+
+
+def run_setup() -> bool:
+    """Prepare a fresh worktree (install dependencies) with the configured command, once."""
+    cmd = load_config().get("setup")
+    if not cmd or (read_json(SETUP_DONE, {}) or {}).get("cmd") == cmd:
+        return True
+    rc, out = run_cmd(cmd, SETUP_TIMEOUT_S)
+    if rc != 0:
+        print(f"setup failed (exit {rc}): {cmd}\n    " + "\n    ".join(out.splitlines()[-8:]) + "\n"
+              "This worktree is not ready, so every check would fail for the wrong reason. Stop here and "
+              "tell the person: fix the `setup` command in .graph/config.json or prepare the worktree by hand.")
+        return False
+    write_json(SETUP_DONE, {"cmd": cmd, "at": now()})
+    print(f"setup ran: {cmd}")
+    return True
+
+
 def cmd_init(args) -> int:
     STATE.mkdir(exist_ok=True)
+    home = home_state()
+    if home is not None:
+        sync_from_home(home, args.fresh)
     if args.fresh:
         left = unfinished_units()
         if left:
@@ -428,7 +518,77 @@ def cmd_init(args) -> int:
         write_json(CONFIG, DEFAULT_CONFIG)
     if not CONSTRAINTS.exists():
         CONSTRAINTS.write_text(CONSTRAINTS_HEADER, encoding="utf-8")
+    if home is not None and not run_setup():
+        return HUMAN
     print(f"state directory ready: {STATE.as_posix()}/")
+    return OK
+
+
+class home_lock:
+    """One carrier at a time: two slices that finish together append in turn."""
+
+    def __init__(self, home: Path):
+        self.path = home / "carry.lock"
+
+    def __enter__(self):
+        for _ in range(200):
+            try:
+                os.mkdir(self.path)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > 60:
+                        os.rmdir(self.path)
+                        continue
+                except OSError:
+                    pass
+                time.sleep(0.1)
+        die(f"{self.path.as_posix()} is held by another carry; try again, or delete it if nothing is running", NO)
+
+    def __exit__(self, *_exc):
+        try:
+            os.rmdir(self.path)
+        except OSError:
+            pass
+
+
+def cmd_carry(_args) -> int:
+    """Copy this worktree's learning and the record of its run to the home."""
+    home = home_state()
+    if home is None:
+        print("nothing to carry: this is the main checkout, and its .graph/ already keeps what the runs learn.")
+        return OK
+    home.mkdir(exist_ok=True)
+    carried = read_json(CARRIED, {}) or {}
+    sent = []
+    with home_lock(home):
+        for f in (PROPOSED, UNSOLVED):
+            data = f.read_bytes() if f.is_file() else b""
+            done = carried.get(f.name, 0)
+            new = data[done:] if len(data) >= done else data
+            if new.strip():
+                dest = home / f.name
+                old = dest.read_bytes() if dest.is_file() else b""
+                with open(dest, "ab") as out:
+                    if old and not old.endswith(b"\n"):
+                        out.write(b"\n")
+                    out.write(new if new.endswith(b"\n") else new + b"\n")
+                sent.append(f"{f.name} (+{len(new.splitlines())} lines)")
+            carried[f.name] = len(data)
+        seal = read_json(SEAL)
+        if seal and PLAN.is_file():
+            stamp = re.sub(r"\D", "", seal.get("sealed_at", ""))[:14]
+            dest = home / "runs" / f"{Path.cwd().name}-{stamp}"
+            dest.mkdir(parents=True, exist_ok=True)
+            for p in (PLAN, SEAL):
+                shutil.copyfile(p, dest / p.name)
+            for d in (RESULTS, NOTES):
+                if d.is_dir():
+                    shutil.copytree(d, dest / d.name, dirs_exist_ok=True)
+            sent.append(f"the run record, to runs/{dest.name}/")
+    write_json(CARRIED, carried)
+    where = home.as_posix()
+    print(f"carried to {where}/: " + "; ".join(sent) if sent else f"nothing new to carry to {where}/")
     return OK
 
 
@@ -800,6 +960,8 @@ def main() -> int:
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(fn=cmd_status)
     sub.add_parser("history", help="every attempt and verdict, for the learn stage").set_defaults(fn=cmd_history)
+    sub.add_parser("carry", help="in a linked worktree: copy proposals, unsolved units and the run record "
+                   "to the main checkout").set_defaults(fn=cmd_carry)
     args = p.parse_args()
     return args.fn(args)
 

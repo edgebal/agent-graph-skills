@@ -30,4 +30,6 @@ This stage runs unattended. Write files in English. When a person is in the conv
 
 5. **Record the unsolved.** For each unit that ended exhausted or needs-human, append to `.graph/unsolved.md`: date, unit id, intent, check command, what was tried, and the last failing evidence. This is the list to run again when the model or the checks improve.
 
-6. **Report.** End with the number of proposals, the number of unsolved units, and the two file paths.
+6. **Carry.** Run `graph carry`. In a linked git worktree it copies what you just wrote, and the record of the run, to the main checkout, where they outlive the worktree. In the main checkout it says there is nothing to carry.
+
+7. **Report.** End with the number of proposals, the number of unsolved units, the two file paths, and what `graph carry` printed.

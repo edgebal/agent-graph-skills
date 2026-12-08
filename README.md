@@ -36,7 +36,7 @@ Claude Code, Python 3.9 or later on `PATH`, and a git repository with at least o
 
 ## How to use
 
-A run takes one slice of work, about the size of a ticket, through the four stages. You review at three points: the plan, anything the gate sends to a person, and the final diff. For an epic, cut it into tickets first and give each its own run.
+A run takes one slice of work, about the size of a ticket, through the four stages. You review at three points: the plan, anything the gate sends to a person, and the final diff. For an epic, cut it into tickets first and give each its own run; tickets that touch different files can run [at the same time](#several-slices-at-once).
 
 ### The short way
 
@@ -154,6 +154,27 @@ A run that was started and not finished is not archived for you: the splitter st
 graph abandon
 ```
 
+### Several slices at once
+
+One checkout holds one run. To run slices in parallel, give each its own git worktree and its own agent:
+
+```
+git worktree add ../myrepo-ticket-a -b ticket-a
+git worktree add ../myrepo-ticket-b -b ticket-b
+```
+
+Open Claude Code in each worktree, or start a `claude -p` process in each, and use `/graph-run` there as usual. Each worktree has its own `.graph/`, so the runs do not see each other. Install the skills with `-g`, or commit `.claude/skills/`, so every worktree has them.
+
+The main checkout is the **home**: what has to outlive a worktree is kept in its `.graph/`.
+
+- **Rules go out.** When a run starts in a worktree, the script copies `config.json` and `constraints.md` from the home, and copies them again at each later run for as long as nobody edited them in the worktree. A copy that git tracks, or that you edited there, stays as it is. When such a copy differs from the home's, the plan report carries a `note for the person` saying so. The usual cause: you changed the config at home, for example to add `setup`, and have not committed it, so the worktree's branch still has the old one.
+- **The worktree is prepared.** With `setup` set in the config, the script runs that command once in each new worktree, before any check runs, so no check is red for want of dependencies. If it fails, the run stops there and says so.
+- **Learning comes back.** The learn stage ends with `graph carry`: it appends the worktree's new proposals and unsolved units to the home's files and copies the record of the run to the home's `.graph/runs/`. A run that stopped on a unit waiting for you never reached the learn stage, so run `graph carry` yourself before you remove that worktree.
+
+Nothing is committed for you in a worktree either. Commit the slice inside its worktree before you merge its branch or remove the worktree: uncommitted work goes with the worktree. Merging is yours, and so is any conflict between slices that touched the same file, so cut the slices to keep their files apart.
+
+Two slices at once finish sooner by the clock and cost the same in usage, spent twice as fast.
+
 ### Tuning
 
 `.graph/config.json` appears with the first split. The settings worth knowing:
@@ -163,6 +184,7 @@ graph abandon
 | `closed_paths` | Changes here are never accepted without you. Add whatever is expensive to undo in your project. |
 | `wide_paths` | Changes here need the full suite green, not only the unit's check. |
 | `suite` | The command that runs every test. The splitter fills it in when it finds one. |
+| `setup` | The command that prepares a new worktree, such as `npm ci`. Runs once per linked worktree, never in the main checkout. |
 | `ignored_paths` | Files your checks write (coverage, build output), so they are not counted as edits. |
 | `max_attempts`, `max_rounds` | Check runs per round and rounds per unit before a person is called. Both default to 3. |
 
@@ -217,16 +239,17 @@ python ~/.claude/skills/graph-gate/scripts/graph.py <command>
 | `decide <unit> accept --reason "..."` | Your call on a unit that is waiting on a person: accept it as it stands. | 0 |
 | `abandon` | Your call: archive the current run although it is unfinished. The code stays in the working tree. | 0 |
 | `decide <unit> reopen --reason "..."` | Your call: send it back to a worker with a fresh set of rounds. Put instructions in `.graph/notes/<unit>.md`, and seal again if you changed its check or plan entry. | 0 |
+| `carry` | In a linked worktree: copy new proposals, unsolved units and the record of the run to the main checkout. Safe to repeat. | 0 |
 
 Exit code 64 from any command means it does not apply to the current state.
 
-`init`, `start`, `check`, `block`, `notice`, `show` and `history` are called by the skills. `decide` and `abandon` are yours alone: no stage runs them.
+`init`, `start`, `check`, `block`, `notice`, `show` and `history` are called by the skills, and the learn skill calls `carry`. `decide` and `abandon` are yours alone: no stage runs them.
 
 ## State
 
 | File | Written by | Holds |
 |---|---|---|
-| `.graph/config.json` | `init`; you | Attempt and round caps, the full-suite command, `wide_paths`, `closed_paths`, `ignored_paths` |
+| `.graph/config.json` | `init`; you | Attempt and round caps, the full-suite command, the worktree setup command, `wide_paths`, `closed_paths`, `ignored_paths` |
 | `.graph/plan.json` | split | Goal and units: scope, check, needs, lane |
 | `.graph/seal.json` | `seal` | Hashes of each unit's plan entry, its check files and the config |
 | `.graph/results/<unit>.json` | script | Every check run and every verdict for the unit |
@@ -234,7 +257,8 @@ Exit code 64 from any command means it does not apply to the current state.
 | `.graph/proposed.md` | learn | Proposed constraints, dated |
 | `.graph/unsolved.md` | learn | Units that ended exhausted or with a person |
 | `.graph/constraints.md` | you | Rules the splitter obeys. Move a proposal here to adopt it. |
-| `.graph/runs/<timestamp>/` | `init --fresh` | The plan, seal, results and notes of earlier runs |
+| `.graph/runs/<name>/` | `init --fresh`; `carry` | The plan, seal, results and notes of earlier runs, and of runs carried from worktrees |
+| `.graph/setup.json`, `.graph/carried.json` | script, in a linked worktree | That setup ran, and how much of the learning has been carried |
 
 ## How the gate decides
 
@@ -254,8 +278,9 @@ A unit returned `max_rounds` times goes to a person.
 
 - The gate trusts `.graph/results/`. A worker that rewrote those files, or the seal, could mislead it, and nothing here prevents that: the skills pre-approve `python`, which can write anywhere. The skills tell workers that `.graph/` is read-only; that is an instruction, not a lock.
 - Independent units are checked for overlapping scope against files that exist when the plan is sealed. Two units that each create the same new file are caught only if both name it literally.
-- One run per checkout. Two slices at the same time need a git worktree each.
-- Units run in one working tree, one at a time. Running independent units in parallel needs one worktree each and a merge step; neither exists yet.
+- One run per checkout. Slices in parallel take a git worktree each; see [Several slices at once](#several-slices-at-once).
+- The units of one slice run one at a time, in that slice's working tree. Running them in parallel would need a worktree per unit and a step that lands each one on the others; neither exists.
+- A worktree takes the home's rules when a run starts, never in the middle of one. Where git tracks `constraints.md` or `config.json`, a change at home reaches a worktree only through a commit and a merge; until then the run uses the branch's copy and reports the difference.
 - A file that a check writes counts as an edit outside the unit's scope unless git ignores it or it matches `ignored_paths` in the config. The defaults cover Python caches, `.pytest_cache` and `node_modules`; add your build and coverage output there, then seal again.
 - A project install puts the skills inside the target repository, under `.claude/skills/`. Updating them while a unit is between `start` and `gate` shows up as edits outside its scope, so update between runs.
 - Check output is captured as stdout followed by stderr, last 30 lines.

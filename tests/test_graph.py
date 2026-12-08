@@ -457,6 +457,190 @@ class GraphCase(unittest.TestCase):
         self.assertIn("plan entry changed after the seal", out)
 
 
+# Appends one mark per run, so a test can count how often setup ran.
+SETUP_SRC = """import pathlib
+with pathlib.Path("setup-ran.txt").open("a") as f:
+    f.write("x")
+"""
+
+
+class WorktreeCase(unittest.TestCase):
+    """Slices in parallel: one linked worktree per slice, with the main checkout as home."""
+
+    setUp = GraphCase.setUp
+    sh, commit, write, g = GraphCase.sh, GraphCase.commit, GraphCase.write, GraphCase.g
+
+    def home(self, rel):
+        return Path(self.dir, ".graph", rel)
+
+    def worktree(self, name="slice"):
+        path = f"{self.dir}-{name}"
+        self.addCleanup(shutil.rmtree, path, True)
+        r = self.sh("git", "worktree", "add", "-q", path, "-b", name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return Path(path)
+
+    def gw(self, wt, *args):
+        r = subprocess.run([sys.executable, GRAPH, *args], cwd=wt, capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def set_home_config(self, **over):
+        cfg = json.loads(self.home("config.json").read_text())
+        cfg.update(over)
+        self.home("config.json").write_text(json.dumps(cfg))
+
+    def test_a_worktree_starts_with_the_homes_rules(self):
+        self.set_home_config(max_attempts=5)
+        self.home("constraints.md").write_text("# Constraints\n\n- keep exports in one unit\n")
+        self.home("proposed.md").write_text("## earlier\n- a rule\n")
+        wt = self.worktree()
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, OK, out)
+        self.assertEqual(json.loads((wt / ".graph/config.json").read_text())["max_attempts"], 5)
+        self.assertIn("keep exports in one unit", (wt / ".graph/constraints.md").read_text())
+        self.assertEqual((wt / ".graph/proposed.md").read_text(), "## earlier\n- a rule\n")
+
+    def test_a_copy_the_branch_tracks_is_kept_and_the_difference_is_said(self):
+        self.set_home_config(max_attempts=4)
+        self.commit("track the graph config")
+        self.set_home_config(max_attempts=9)
+        wt = self.worktree()
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, OK, out)
+        self.assertEqual(json.loads((wt / ".graph/config.json").read_text())["max_attempts"], 4)
+        self.assertIn("note for the person: .graph/config.json differs", out)
+        self.assertNotIn("constraints.md differs", out)
+
+    def test_a_setup_command_not_yet_committed_at_home_is_not_silently_skipped(self):
+        self.write("checks/setup_mark.py", SETUP_SRC)
+        self.commit("track the graph config and a setup script")
+        self.set_home_config(setup="python checks/setup_mark.py")
+        wt = self.worktree()
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, OK, out)
+        self.assertFalse((wt / "setup-ran.txt").exists())
+        self.assertIn("note for the person: .graph/config.json differs", out)
+
+    def test_a_tracked_copy_with_other_line_endings_is_the_same_copy(self):
+        self.commit("track the graph config")
+        wt = self.worktree()
+        cfg = wt / ".graph/config.json"
+        cfg.write_bytes(cfg.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, OK, out)
+        self.assertNotIn("differs", out)
+
+    def test_rules_promoted_at_home_reach_a_worktree_at_its_next_run(self):
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        self.home("constraints.md").write_text("# Constraints\n\n- a rule promoted later\n")
+        code, out = self.gw(wt, "init")
+        self.assertIn("constraints.md differs", out)
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, OK, out)
+        self.assertIn("a rule promoted later", (wt / ".graph/constraints.md").read_text())
+        self.assertNotIn("differs", out)
+
+    def test_rules_edited_in_the_worktree_are_not_replaced(self):
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        (wt / ".graph/constraints.md").write_text("# Constraints\n\n- a local rule\n")
+        self.home("constraints.md").write_text("# Constraints\n\n- a home rule\n")
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertIn("a local rule", (wt / ".graph/constraints.md").read_text())
+        self.assertIn("note for the person: .graph/constraints.md differs", out)
+
+    def test_carry_sends_what_the_worktree_added_exactly_once(self):
+        self.home("proposed.md").write_text("## earlier\n- a rule\n")
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        with (wt / ".graph/proposed.md").open("a") as f:
+            f.write("## today\n- a new rule\n")
+        (wt / ".graph/unsolved.md").write_text("- unit x never went green\n")
+        code, out = self.gw(wt, "carry")
+        self.assertEqual(code, OK, out)
+        self.assertEqual(self.home("proposed.md").read_text(), "## earlier\n- a rule\n## today\n- a new rule\n")
+        self.assertEqual(self.home("unsolved.md").read_text(), "- unit x never went green\n")
+        code, out = self.gw(wt, "carry")
+        self.assertEqual(code, OK, out)
+        self.assertIn("nothing new to carry", out)
+        self.assertEqual(self.home("proposed.md").read_text().count("a new rule"), 1)
+
+    def test_carry_takes_the_record_of_the_run(self):
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        (wt / ".graph/plan.json").write_text(json.dumps(
+            {"goal": "test", "status": "ready", "units": [unit("a", "a.txt")]}))
+        self.assertEqual(self.gw(wt, "seal")[0], OK)
+        self.gw(wt, "start", "a")
+        (wt / "a.txt").write_text("done")
+        self.assertEqual(self.gw(wt, "check", "a")[0], OK)
+        self.assertEqual(self.gw(wt, "gate", "a")[0], OK)
+        for _ in range(2):
+            code, out = self.gw(wt, "carry")
+            self.assertEqual(code, OK, out)
+        runs = list(self.home("runs").iterdir())
+        self.assertEqual(len(runs), 1, runs)
+        self.assertTrue(runs[0].name.startswith(wt.name))
+        self.assertEqual(json.loads((runs[0] / "results" / "a.json").read_text())["status"], "accepted")
+        self.assertTrue((runs[0] / "plan.json").is_file())
+
+    def test_carry_works_when_the_home_has_no_state_yet(self):
+        shutil.rmtree(Path(self.dir, ".graph"))
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        (wt / ".graph/proposed.md").write_text("## today\n- first rule\n")
+        code, out = self.gw(wt, "carry")
+        self.assertEqual(code, OK, out)
+        self.assertEqual(self.home("proposed.md").read_text(), "## today\n- first rule\n")
+
+    def test_two_slices_that_finish_together_both_arrive(self):
+        trees = [self.worktree("slice-a"), self.worktree("slice-b")]
+        for wt in trees:
+            self.gw(wt, "init", "--fresh")
+            (wt / ".graph/proposed.md").write_text(f"## today\n- rule from {wt.name}\n" * 40)
+        procs = [subprocess.Popen([sys.executable, GRAPH, "carry"], cwd=wt, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT) for wt in trees]
+        for p in procs:
+            p.communicate()
+            self.assertEqual(p.returncode, OK)
+        text = self.home("proposed.md").read_text()
+        for wt in trees:
+            block = f"## today\n- rule from {wt.name}\n" * 40
+            self.assertEqual(text.count(block), 1, "a slice's proposals were lost or interleaved")
+        self.assertFalse(self.home("carry.lock").exists())
+
+    def test_the_main_checkout_has_nothing_to_carry_or_set_up(self):
+        self.write("checks/setup_mark.py", SETUP_SRC)
+        self.set_home_config(setup="python checks/setup_mark.py")
+        code, out = self.g("init", "--fresh")
+        self.assertEqual(code, OK, out)
+        self.assertFalse(Path(self.dir, "setup-ran.txt").exists())
+        code, out = self.g("carry")
+        self.assertEqual(code, OK, out)
+        self.assertIn("nothing to carry", out)
+        self.assertFalse(self.home("carried.json").exists())
+
+    def test_setup_prepares_a_worktree_once(self):
+        self.write("checks/setup_mark.py", SETUP_SRC)
+        self.set_home_config(setup="python checks/setup_mark.py")
+        self.commit("add a setup script and the config that names it")
+        wt = self.worktree()
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, OK, out)
+        self.assertIn("setup ran", out)
+        self.assertEqual(self.gw(wt, "init", "--fresh")[0], OK)
+        self.assertEqual((wt / "setup-ran.txt").read_text(), "x")
+
+    def test_a_failing_setup_stops_before_any_check_runs(self):
+        self.set_home_config(setup="python checks/no_such_script.py")
+        wt = self.worktree()
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, HUMAN, out)
+        self.assertIn("setup failed", out)
+        self.assertFalse((wt / ".graph/setup.json").exists())
+
+
 class PackagingCase(unittest.TestCase):
     """Each skill is installed alone, so each carries its own copy of the script."""
 

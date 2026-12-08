@@ -36,7 +36,7 @@ Speak to the person in their language. Relay every verdict as the script gave it
 ## Plan
 
 1. Invoke `graph-split` with the goal as its arguments, word for word.
-2. Relay what came back: the units with their lanes, needs and check commands, and every choice the splitter made that the goal left open. When the splitter was refused because an earlier run is unfinished, or when the plan is waiting on a person, relay that and end.
+2. Relay what came back: the units with their lanes, needs and check commands, every choice the splitter made that the goal left open, and every `note for the person` line, unchanged. When the splitter was stopped (an earlier run is unfinished, or the worktree's setup command failed), or when the plan is waiting on a person, relay that and end.
 3. Stop for review. Tell the person to read `.graph/plan.json` and the check files, because the gate will accept whatever makes those checks pass, and to run `/graph-run` with no arguments when the plan is right. Planning ends here every time: working the units is the next invocation.
 
 ## Loop
