@@ -33,18 +33,131 @@ Use `-p` instead of `-g` for a project install. The CLI compares each installed 
 
 Claude Code, Python 3.9 or later on `PATH`, and a git repository with at least one commit. The gate uses git to see which files a unit changed.
 
-## Running a stage
+## How to use
 
-Type the skill in a Claude Code session opened at the root of the target repository:
+A run takes one goal through the four stages. You review at three points: the plan, anything the gate sends to a person, and the final diff.
+
+### Before you start
+
+Open Claude Code at the root of the target repository, with your own work committed, so the final diff shows only what the run did.
+
+The steps below call the script as `graph`. Define that once per terminal.
+
+PowerShell:
+
+```powershell
+function graph { python "$HOME\.claude\skills\graph-gate\scripts\graph.py" @args }
+```
+
+bash or zsh:
+
+```bash
+graph() { python3 ~/.claude/skills/graph-gate/scripts/graph.py "$@"; }
+```
+
+For a project install, the path starts at `.claude/skills/` inside the repository.
+
+### 1. Split the goal
 
 ```
-/graph-split Add a truncate_words helper and export it
+/graph-split Add truncate_words(text, limit) to textkit and export it. It keeps at most limit words and appends … when words were dropped. A negative limit raises ValueError.
+```
+
+Say what should happen at the edges. The splitter turns each sentence of the goal into an assertion, and what the goal leaves out, no check will cover.
+
+The reply lists the units: id, lane, what each one needs, and its check command. Before going on, read `.graph/plan.json` and the check files it wrote. This is the review that matters most, because the gate accepts whatever makes those checks pass. If you change a check or a plan entry, seal again:
+
+```
+graph seal
+```
+
+When the reply says the plan is waiting on a person, the questions are in `.graph/plan.json`. Run `/graph-split` again with the answers written into the goal.
+
+### 2. Work a unit, then gate it
+
+Ask which units can run now:
+
+```
+graph ready
+```
+
+Give each stage a fresh session (`/clear` between them). A stage is built to see its own brief and nothing else, and a worker that remembers the splitter's reasoning is no longer checking the plan.
+
+```
 /graph-work truncate-words
+```
+
+```
 /graph-gate truncate-words
+```
+
+| The gate says | What it means | What you do |
+|---|---|---|
+| `accept` | The check is green and every edit is inside the unit's scope. | Take the next unit from `graph ready`. |
+| `return` | The check is red, or the unit touched a file outside its scope. | Run `/graph-work <unit>` again. The worker reads the gate's note in `.graph/notes/<unit>.md` and fixes only that. |
+| `needs-human` | A closed lane, three failed corrections, three returns, or a check that changed after sealing. | Read `.graph/notes/<unit>.md`, then decide (below). |
+
+For a unit that is waiting on you, either accept it as it stands:
+
+```
+graph decide truncate-words accept --reason "reviewed the migration by hand"
+```
+
+or fix what was wrong (the intent, the check, the scope), seal again, and send it back with a fresh set of rounds:
+
+```
+graph decide truncate-words reopen --reason "the check asserted the wrong value"
+```
+
+Repeat until `graph ready` prints `[]`. At any point, `graph status` shows where every unit stands:
+
+```
+truncate-words           accepted     contained  round 1  runs 1
+summary-slug             returned     contained  round 1  runs 1  needs truncate-words
+export-helpers           todo         wide       round 0  runs 0  needs truncate-words, summary-slug
+```
+
+### 3. Review and commit
+
+No stage commits. `git status` and `git diff` show the whole run. Run your full suite, read the diff, and commit what you accept.
+
+### 4. Learn
+
+```
 /graph-learn
 ```
 
-Or run it unattended:
+It writes two files. `.graph/proposed.md` holds rules it derived from this run, each with the evidence behind it; move the ones you agree with into `.graph/constraints.md`, which the splitter reads before every cut. `.graph/unsolved.md` lists the units that never got through, to try again when the model or the checks improve.
+
+### 5. The next goal
+
+`/graph-split <new goal>` starts a new run. The previous run's plan, results and notes move to `.graph/runs/`; your constraints and config stay.
+
+### Tuning
+
+`.graph/config.json` appears with the first split. The settings worth knowing:
+
+| Setting | Effect |
+|---|---|
+| `closed_paths` | Changes here are never accepted without you. Add whatever is expensive to undo in your project. |
+| `wide_paths` | Changes here need the full suite green, not only the unit's check. |
+| `suite` | The command that runs every test. The splitter fills it in when it finds one. |
+| `ignored_paths` | Files your checks write (coverage, build output), so they are not counted as edits. |
+| `max_attempts`, `max_rounds` | Check runs per round and rounds per unit before a person is called. Both default to 3. |
+
+After editing the config, run `graph seal`.
+
+To keep the rules in version control and the run state out of it, add this to `.gitignore`:
+
+```
+.graph/*
+!.graph/constraints.md
+!.graph/config.json
+```
+
+## Running unattended
+
+The same stages, one process each, for a script to chain:
 
 ```
 claude -p "/graph-split <goal>" --permission-mode acceptEdits --permission-prompts none --output-format json
