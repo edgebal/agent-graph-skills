@@ -378,16 +378,50 @@ def seal_breaks(unit: dict) -> list[str]:
 
 # ----------------------------------------------------------------- commands
 
+def unfinished_units() -> list[str]:
+    """Units of a run that was started and not completed, as 'id (status)'.
+
+    A plan nobody started can be replaced freely, and so can a run whose units
+    are all accepted. Anything in between holds work a person may still want.
+    """
+    plan = read_json(PLAN) or {}
+    states = [(u.get("id"), status_of(u.get("id"))) for u in plan.get("units", []) if u.get("id")]
+    if all(s == "todo" for _, s in states) or all(s == "accepted" for _, s in states):
+        return []
+    return [f"{uid} ({s})" for uid, s in states if s != "accepted"]
+
+
+def archive_run() -> None:
+    old = [p for p in (PLAN, SEAL, RESULTS, NOTES) if p.is_file() or (p.is_dir() and any(p.iterdir()))]
+    if not old:
+        return
+    dest = STATE / "runs" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    dest.mkdir(parents=True)
+    for p in old:
+        shutil.move(str(p), str(dest / p.name))
+    print(f"previous run archived to {dest.as_posix()}/")
+
+
+def cmd_abandon(_args) -> int:
+    """For the person who owns the run; no stage calls this."""
+    left = unfinished_units()
+    archive_run()
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    NOTES.mkdir(parents=True, exist_ok=True)
+    print("run abandoned" + (": " + ", ".join(left) if left else "") + ". The code stays in the working tree.")
+    return OK
+
+
 def cmd_init(args) -> int:
     STATE.mkdir(exist_ok=True)
     if args.fresh:
-        old = [p for p in (PLAN, SEAL, RESULTS, NOTES) if p.is_file() or (p.is_dir() and any(p.iterdir()))]
-        if old:
-            dest = STATE / "runs" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            dest.mkdir(parents=True)
-            for p in old:
-                shutil.move(str(p), str(dest / p.name))
-            print(f"previous run archived to {dest.as_posix()}/")
+        left = unfinished_units()
+        if left:
+            print("the current run is unfinished: " + ", ".join(left) + ".\n"
+                  "A new run would archive it, and that is the owner's decision. Stop here and tell the "
+                  "person: finish these units, or archive the run themselves with the `abandon` command.")
+            return HUMAN
+        archive_run()
     RESULTS.mkdir(exist_ok=True)
     NOTES.mkdir(exist_ok=True)
     if not CONFIG.exists():
@@ -735,6 +769,8 @@ def main() -> int:
     sp.add_argument("--fresh", action="store_true",
                     help="start a new run: move the previous plan, seal, results and notes to .graph/runs/")
     sp.set_defaults(fn=cmd_init)
+    sub.add_parser("abandon", help="a person's call: archive the current run even though it is unfinished"
+                   ).set_defaults(fn=cmd_abandon)
     sub.add_parser("seal", help="validate the plan, confirm each check's start colour, hash the checks"
                    ).set_defaults(fn=cmd_seal)
     sub.add_parser("ready", help="print the unit ids that can run now, as JSON").set_defaults(fn=cmd_ready)

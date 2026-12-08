@@ -1,15 +1,16 @@
 # agent-graph-skills
 
-Four Claude Code skills that run as stages of a graph of loops, each carrying a script that holds every decision with a single right answer.
+Claude Code skills for a graph of loops: four stages and a director that runs them for one slice of work. Each carries a script that holds every decision with a single right answer.
 
 | Stage | Skill | What it does | Who decides |
 |---|---|---|---|
+| all | `/graph-run [goal]` | Directs one slice: plans it and stops for review, then works and gates every unit, then learns. | You, at the plan and at every escalation |
 | 1 | `/graph-split <goal>` | Cuts a goal into units. Writes each unit's check first, confirms it is red, seals the plan. | Model cuts; script validates and seals |
 | 2 | `/graph-work <unit>` | Runs one unit: edit, check, correct, up to three check runs. | Model edits; script counts and records |
 | 3 | `/graph-gate <unit>` | Accepts, returns or escalates the unit. Writes the note for whoever acts next. | Script decides; model writes the note |
 | 4 | `/graph-learn` | Turns the run's history into proposed constraints and a list of unsolved units. | Model proposes; a person approves |
 
-The stages share no conversation. They talk through files in `.graph/` at the root of the target repository. No stage commits, pushes, merges or deploys: accepted work stays in the working tree.
+Each stage runs in its own subagent, whether you type it or the director starts it, so it sees its own brief and nothing else. The stages talk through files in `.graph/` at the root of the target repository. No stage commits, pushes, merges or deploys: accepted work stays in the working tree.
 
 ## Install
 
@@ -27,7 +28,7 @@ npx skills add edgebal/agent-graph-skills -g -a claude-code
 npx skills update -g
 ```
 
-Use `-p` instead of `-g` for a project install. The CLI compares each installed skill with the default branch of this repository and reinstalls the ones that changed.
+Use `-p` instead of `-g` for a project install. The CLI compares each installed skill with the default branch of this repository and reinstalls the ones that changed. Add `--discover` to also install skills that were added here after you installed.
 
 ## Requirements
 
@@ -35,7 +36,23 @@ Claude Code, Python 3.9 or later on `PATH`, and a git repository with at least o
 
 ## How to use
 
-A run takes one goal through the four stages. You review at three points: the plan, anything the gate sends to a person, and the final diff.
+A run takes one slice of work, about the size of a ticket, through the four stages. You review at three points: the plan, anything the gate sends to a person, and the final diff. For an epic, cut it into tickets first and give each its own run.
+
+### The short way
+
+```
+/graph-run Add truncate_words(text, limit) to textkit and export it. It keeps at most limit words and appends … when words were dropped. A negative limit raises ValueError.
+```
+
+The director plans the slice and stops. Read `.graph/plan.json` and the check files it names, then continue:
+
+```
+/graph-run
+```
+
+It works and gates every unit in turn, and finishes with the learn stage. It stops early when the gate sends a unit to a person: decide (see step 2 below), then run `/graph-run` again.
+
+The rest of this section is the same run done by hand, one stage at a time, which is also what the director does for you.
 
 ### Before you start
 
@@ -80,8 +97,6 @@ Ask which units can run now:
 ```
 graph ready
 ```
-
-Give each stage a fresh session (`/clear` between them). A stage is built to see its own brief and nothing else, and a worker that remembers the splitter's reasoning is no longer checking the plan.
 
 ```
 /graph-work truncate-words
@@ -131,7 +146,13 @@ It writes two files. `.graph/proposed.md` holds rules it derived from this run, 
 
 ### 5. The next goal
 
-`/graph-split <new goal>` starts a new run. The previous run's plan, results and notes move to `.graph/runs/`; your constraints and config stay.
+`/graph-run <new goal>` or `/graph-split <new goal>` starts a new run. The previous run's plan, results and notes move to `.graph/runs/`; your constraints and config stay, so unit ids can repeat without clashing. Commit the finished slice first, so the next diff holds only the next slice.
+
+A run that was started and not finished is not archived for you: the splitter stops and says which units are open. Finish them, or archive the run yourself:
+
+```
+graph abandon
+```
 
 ### Tuning
 
@@ -157,7 +178,14 @@ To keep the rules in version control and the run state out of it, add this to `.
 
 ## Running unattended
 
-The same stages, one process each, for a script to chain:
+The director in two calls:
+
+```
+claude -p "/graph-run <goal>" --permission-mode acceptEdits --permission-prompts none --output-format json
+claude -p "/graph-run" --permission-mode acceptEdits --permission-prompts none --output-format json
+```
+
+Or the stages, one process each, for a script to chain:
 
 ```
 claude -p "/graph-split <goal>" --permission-mode acceptEdits --permission-prompts none --output-format json
@@ -187,11 +215,12 @@ python ~/.claude/skills/graph-gate/scripts/graph.py <command>
 | `gate <unit>` | The verdict as JSON. Asked again in the same round it repeats the verdict, so a driver can call it directly and run `/graph-gate` only when it wants the note written. | 0 accept, 1 return, 2 needs-human |
 | `seal` | Validate and seal a plan edited by hand | 0 sealed, 1 invalid, 2 plan waits on a person |
 | `decide <unit> accept --reason "..."` | Your call on a unit that is waiting on a person: accept it as it stands. | 0 |
+| `abandon` | Your call: archive the current run although it is unfinished. The code stays in the working tree. | 0 |
 | `decide <unit> reopen --reason "..."` | Your call: send it back to a worker with a fresh set of rounds. Put instructions in `.graph/notes/<unit>.md`, and seal again if you changed its check or plan entry. | 0 |
 
 Exit code 64 from any command means it does not apply to the current state.
 
-`init`, `start`, `check`, `block`, `notice`, `show` and `history` are called by the skills. `decide` is yours alone: no skill mentions it.
+`init`, `start`, `check`, `block`, `notice`, `show` and `history` are called by the skills. `decide` and `abandon` are yours alone: no stage runs them.
 
 ## State
 
@@ -225,6 +254,7 @@ A unit returned `max_rounds` times goes to a person.
 
 - The gate trusts `.graph/results/`. A worker that rewrote those files, or the seal, could mislead it, and nothing here prevents that: the skills pre-approve `python`, which can write anywhere. The skills tell workers that `.graph/` is read-only; that is an instruction, not a lock.
 - Independent units are checked for overlapping scope against files that exist when the plan is sealed. Two units that each create the same new file are caught only if both name it literally.
+- One run per checkout. Two slices at the same time need a git worktree each.
 - Units run in one working tree, one at a time. Running independent units in parallel needs one worktree each and a merge step; neither exists yet.
 - A file that a check writes counts as an edit outside the unit's scope unless git ignores it or it matches `ignored_paths` in the config. The defaults cover Python caches, `.pytest_cache` and `node_modules`; add your build and coverage output there, then seal again.
 - A project install puts the skills inside the target repository, under `.claude/skills/`. Updating them while a unit is between `start` and `gate` shows up as edits outside its scope, so update between runs.

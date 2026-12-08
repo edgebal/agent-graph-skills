@@ -2,7 +2,8 @@
 name: graph-learn
 description: Stage 4 of the graph pipeline. Turns a run's attempts and verdicts into proposed constraints for the splitter and a list of unsolved units.
 compatibility: Claude Code, with Python 3.9+ and git on PATH. The target must be a git repository with at least one commit.
-disable-model-invocation: true
+context: fork
+background: false
 allowed-tools:
   - Bash(python *)
   - Bash(python3 *)

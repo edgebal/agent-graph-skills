@@ -3,7 +3,8 @@ name: graph-gate
 description: Stage 3 of the graph pipeline. Takes the script's verdict on a unit (accept, return, needs-human) and writes the note the next reader needs.
 argument-hint: <unit-id>
 compatibility: Claude Code, with Python 3.9+ and git on PATH. The target must be a git repository with at least one commit.
-disable-model-invocation: true
+context: fork
+background: false
 allowed-tools:
   - Bash(python *)
   - Bash(python3 *)

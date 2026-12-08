@@ -3,7 +3,8 @@ name: graph-work
 description: Stage 2 of the graph pipeline. Runs one sealed unit to green inside its scope, within the attempt budget.
 argument-hint: <unit-id>
 compatibility: Claude Code, with Python 3.9+ and git on PATH. The target must be a git repository with at least one commit.
-disable-model-invocation: true
+context: fork
+background: false
 allowed-tools:
   - Bash(python *)
   - Bash(python3 *)

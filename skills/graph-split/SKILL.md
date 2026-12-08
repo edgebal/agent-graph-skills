@@ -3,7 +3,8 @@ name: graph-split
 description: Stage 1 of the graph pipeline. Cuts a goal into sealed units, each owning a check that starts red.
 argument-hint: <goal, or path to a brief file>
 compatibility: Claude Code, with Python 3.9+ and git on PATH. The target must be a git repository with at least one commit.
-disable-model-invocation: true
+context: fork
+background: false
 allowed-tools:
   - Bash(python *)
   - Bash(python3 *)
@@ -24,7 +25,7 @@ This stage runs unattended: a question you would put to a person goes into the p
 
 ## Steps
 
-1. **Open the state.** Run `graph init --fresh`: it starts a new run and moves any earlier run's plan and results to `.graph/runs/`. Then read `.graph/constraints.md` and `.graph/config.json`. The constraints are rules earned by earlier runs and they bind how you cut. Done when you can say how each constraint shapes this plan, or the file holds none.
+1. **Open the state.** Run `graph init --fresh`: it starts a new run and moves any earlier run's plan and results to `.graph/runs/`. When it refuses because the earlier run is unfinished, report its message and end the run: archiving that work is its owner's call. Then read `.graph/constraints.md` and `.graph/config.json`. The constraints are rules earned by earlier runs and they bind how you cut. Done when you can say how each constraint shapes this plan, or the file holds none.
 
 2. **Read the terrain.** Find the code the goal touches, the command that runs its tests, and who depends on each file you expect to change. If `suite` in the config is null and the repository has a command that runs every test, set it. Done when every file you expect to change has its dependents named.
 

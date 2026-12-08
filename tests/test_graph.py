@@ -262,6 +262,35 @@ class GraphCase(unittest.TestCase):
         self.sealed(unit("a", "c.txt"))
         self.assertEqual(json.loads(self.g("ready")[1]), ["a"])  # same id, clean slate
 
+    def test_a_fresh_run_refuses_to_bury_an_unfinished_one(self):
+        self.sealed(unit("a", "a.txt"), unit("b", "b.txt"))
+        self.g("start", "a")
+        self.write("a.txt", "done")
+        self.g("check", "a")
+        self.gate("a")  # a accepted, b never started: the run is in flight
+        code, out = self.g("init", "--fresh")
+        self.assertEqual(code, HUMAN)
+        self.assertIn("b (todo)", out)
+        self.assertTrue(Path(self.dir, ".graph/plan.json").is_file())
+        self.assertEqual(json.loads(self.g("ready")[1]), ["b"])
+
+    def test_a_plan_nobody_started_can_be_replaced(self):
+        self.sealed(unit("a", "a.txt"))
+        code, out = self.g("init", "--fresh")
+        self.assertEqual(code, OK)
+        self.assertIn("previous run archived", out)
+
+    def test_a_person_can_abandon_an_unfinished_run(self):
+        self.sealed(unit("a", "a.txt"), unit("b", "b.txt"))
+        self.g("start", "a")
+        code, out = self.g("abandon")
+        self.assertEqual(code, OK)
+        self.assertIn("a (working)", out)
+        self.assertFalse(Path(self.dir, ".graph/plan.json").exists())
+        self.assertEqual(self.g("init", "--fresh")[0], OK)
+        self.sealed(unit("a", "c.txt"))
+        self.assertEqual(json.loads(self.g("ready")[1]), ["a"])
+
     # -- lanes
     def test_closed_path_never_opens(self):
         self.sealed(unit("a", "db/migrations/001.txt"))
@@ -434,7 +463,8 @@ class PackagingCase(unittest.TestCase):
     def test_every_skill_carries_the_current_script(self):
         source = (ROOT / "src" / "graph.py").read_bytes()
         skills = sorted(p for p in (ROOT / "skills").iterdir() if (p / "SKILL.md").is_file())
-        self.assertEqual([p.name for p in skills], ["graph-gate", "graph-learn", "graph-split", "graph-work"])
+        self.assertEqual([p.name for p in skills],
+                         ["graph-gate", "graph-learn", "graph-run", "graph-split", "graph-work"])
         for skill in skills:
             copy = skill / "scripts" / "graph.py"
             self.assertTrue(copy.is_file(), f"{copy} is missing; run tools/sync.py")
