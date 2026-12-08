@@ -171,7 +171,7 @@ The main checkout is the **home**: what has to outlive a worktree is kept in its
 - **The worktree is prepared.** With `setup` set in the config, the script runs that command once in each new worktree, before any check runs, so no check is red for want of dependencies. If it fails, the run stops there and says so.
 - **Learning comes back.** The learn stage ends with `graph carry`: it appends the worktree's new proposals and unsolved units to the home's files and copies the record of the run to the home's `.graph/runs/`. A run that stopped on a unit waiting for you never reached the learn stage, so run `graph carry` yourself before you remove that worktree.
 
-Nothing is committed for you in a worktree either. Commit the slice inside its worktree before you merge its branch or remove the worktree: uncommitted work goes with the worktree. Merging is yours, and so is any conflict between slices that touched the same file, so cut the slices to keep their files apart.
+Nothing is committed for you in a worktree either. Commit the slice inside its worktree before you merge its branch or remove the worktree: uncommitted work goes with the worktree. Merging is yours, and so is any conflict between slices that touched the same file, so cut the slices to keep their files apart. Keep `.graph/*` in `.gitignore` (see Tuning): the run's state then stays out of the slice's commit, and the worktree is clean to remove.
 
 Two slices at once finish sooner by the clock and cost the same in usage, spent twice as fast.
 
