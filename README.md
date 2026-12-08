@@ -55,7 +55,9 @@ claude -p "/graph-learn" --permission-mode acceptEdits --permission-prompts none
 
 `acceptEdits` lets a stage write files. `--permission-prompts none` denies anything else that would ask. Each skill pre-approves `python ...` so it can call its script; a repository whose checks need another program (`npm`, `cargo`) works because the script runs the check, not the model.
 
-The JSON on stdout carries `result`, `num_turns`, `permission_denials` and `total_cost_usd`.
+The JSON on stdout carries `result`, `num_turns`, `permission_denials` and `total_cost_usd`. The last is an estimate at API prices, whatever way you are billed.
+
+On Windows, run these from PowerShell. Git Bash rewrites an argument that starts with `/` into a path under its install folder, so `/graph-gate` never reaches Claude Code as a skill; if you must use Git Bash, set `MSYS_NO_PATHCONV=1` first.
 
 ## What a driver needs from the script
 
