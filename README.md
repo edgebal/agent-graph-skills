@@ -234,7 +234,7 @@ python ~/.claude/skills/graph-gate/scripts/graph.py <command>
 
 | Command | Use | Exit code |
 |---|---|---|
-| `ready` | JSON list of unit ids a worker can take now. A unit whose session was cut off while working comes first. | 0 |
+| `ready` | JSON list of unit ids a worker can take now. One unit is open at a time: while a unit is working, it is the only one listed, and while one waits for the gate the list is empty. | 0 |
 | `status --json` | Every unit with its status, lane and round, plus `ready` and `awaiting_gate`: units whose worker finished and that no gate has judged. Gate those first. | 0 |
 | `gate <unit>` | The verdict as JSON. Asked again in the same round it repeats the verdict, so a driver can call it directly and run `/graph-gate` only when it wants the note written. | 0 accept, 1 return, 2 needs-human |
 | `seal` | Validate and seal a plan edited by hand | 0 sealed, 1 invalid, 2 plan waits on a person |
@@ -283,6 +283,7 @@ A unit returned `max_rounds` times goes to a person.
 - One run per checkout. Slices in parallel take a git worktree each; see [Several slices at once](#several-slices-at-once).
 - The units of one slice run one at a time, in that slice's working tree, and the script refuses to open a unit while another is working or waiting for the gate: the gate charges a unit with everything that changed while it was open. Running them in parallel would need a worktree per unit and a step that lands each one on the others; neither exists.
 - A worktree takes the home's rules when a run starts, never in the middle of one. Where git tracks `constraints.md` or `config.json`, a change at home reaches a worktree only through a commit and a merge; until then the run uses the branch's copy and reports the difference.
+- An edit you make by hand while a unit is open is charged to that unit too, and its return note will ask the worker to undo it. Edit between units.
 - A file that a check writes counts as an edit outside the unit's scope unless git ignores it or it matches `ignored_paths` in the config. The defaults cover Python caches, `.pytest_cache` and `node_modules`; add your build and coverage output there, then seal again.
 - A project install puts the skills inside the target repository, under `.claude/skills/`. Updating them while a unit is between `start` and `gate` shows up as edits outside its scope, so update between runs.
 - Check output is captured as stdout followed by stderr, last 30 lines.

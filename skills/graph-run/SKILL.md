@@ -45,7 +45,7 @@ First settle what an earlier session left behind. The `awaiting_gate` list in `g
 
 Then repeat until `graph ready` prints `[]`:
 
-1. Run `graph ready` and take the first unit id. A unit whose worker was cut off comes first, and its next worker continues the same round.
+1. Run `graph ready` and take the first unit id. A unit whose worker was cut off is listed alone, and its next worker continues the same round.
 2. Invoke `graph-work` with that id.
 3. Run `graph gate <id>` and read the verdict.
    - **accept**: go on to the next unit.

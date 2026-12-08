@@ -658,12 +658,16 @@ def cmd_seal(_args) -> int:
 
 
 def ready_units(plan: dict) -> list[str]:
-    """Units a worker can take now.
+    """Units a worker can take now: exactly the ones `start` would accept.
 
-    A unit left `working` comes first: its session was cut off, and `start`
-    hands the same round back with the check runs it has left.
+    One unit is open at a time. While one is `working` (its session was cut
+    off) it is the only answer, and `start` hands the same round back. While
+    one waits for the gate, nothing is ready until the gate has judged it.
     """
-    out = [u["id"] for u in plan.get("units", []) if status_of(u["id"]) == "working"]
+    working = [u["id"] for u in plan.get("units", []) if status_of(u["id"]) == "working"]
+    if working or awaiting_gate(plan):
+        return working
+    out = []
     for u in plan.get("units", []):
         if status_of(u["id"]) not in ("todo", "returned"):
             continue

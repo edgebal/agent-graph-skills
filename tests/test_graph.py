@@ -177,9 +177,18 @@ class GraphCase(unittest.TestCase):
         self.g("check", "a")
         st = self.status()
         self.assertEqual(st["awaiting_gate"], ["a"])
-        self.assertEqual(st["ready"], ["b"])
+        self.assertEqual(st["ready"], [], "nothing is ready until the gate has judged a")
         self.assertEqual(self.gate("a")[1]["verdict"], "accept")
-        self.assertEqual(self.status()["awaiting_gate"], [])
+        st = self.status()
+        self.assertEqual((st["awaiting_gate"], st["ready"]), ([], ["b"]))
+
+    def test_ready_offers_only_what_start_would_accept(self):
+        self.sealed(unit("a", "a.txt"), unit("b", "b.txt"))
+        self.assertEqual(json.loads(self.g("ready")[1]), ["a", "b"])
+        self.g("start", "a")
+        self.assertEqual(json.loads(self.g("ready")[1]), ["a"])
+        for uid in json.loads(self.g("ready")[1]):
+            self.assertEqual(self.g("start", uid)[0], OK)
 
     def test_a_second_unit_cannot_open_while_one_is_still_open(self):
         self.sealed(unit("a", "a.txt"), unit("b", "b.txt"))
