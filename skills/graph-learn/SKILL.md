@@ -1,9 +1,11 @@
 ---
 name: graph-learn
 description: Stage 4 of the graph pipeline. Turns a run's attempts and verdicts into proposed constraints for the splitter and a list of unsolved units.
+compatibility: Claude Code, with Python 3.9+ and git on PATH. The target must be a git repository with at least one commit.
 disable-model-invocation: true
 allowed-tools:
   - Bash(python *)
+  - Bash(python3 *)
   - PowerShell(python *)
 ---
 
@@ -11,7 +13,7 @@ allowed-tools:
 
 You are the **learning edge**: the long way back from results to the splitter. A run that only produces output starts next time from the same place with the same blind spots. You turn what happened into **constraints**, rules that change how the next plan is cut.
 
-`graph` means `python "${CLAUDE_SKILL_DIR}/scripts/graph.py"`, run from the repository root. Run each `graph` command alone, exactly as written: it prints its own outcome, and an unattended session approves only that form.
+`graph` means `python "${CLAUDE_SKILL_DIR}/scripts/graph.py"`, run from the repository root; where the machine has no `python`, use `python3`. Run each `graph` command alone, exactly as written: it prints its own outcome, and an unattended session approves only that form.
 
 This stage runs unattended. Write files in English. When a person is in the conversation, speak to them in their language.
 

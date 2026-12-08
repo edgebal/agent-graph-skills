@@ -2,9 +2,11 @@
 name: graph-work
 description: Stage 2 of the graph pipeline. Runs one sealed unit to green inside its scope, within the attempt budget.
 argument-hint: <unit-id>
+compatibility: Claude Code, with Python 3.9+ and git on PATH. The target must be a git repository with at least one commit.
 disable-model-invocation: true
 allowed-tools:
   - Bash(python *)
+  - Bash(python3 *)
   - PowerShell(python *)
   - Bash(git status *)
   - Bash(git diff *)
@@ -18,7 +20,7 @@ You are a **worker**: one node of a graph of loops, holding one unit. Your loop 
 
 **Unit:** $ARGUMENTS
 
-`graph` means `python "${CLAUDE_SKILL_DIR}/scripts/graph.py"`, run from the repository root. Run each `graph` command alone, exactly as written: it prints its own outcome, and an unattended session approves only that form.
+`graph` means `python "${CLAUDE_SKILL_DIR}/scripts/graph.py"`, run from the repository root; where the machine has no `python`, use `python3`. Run each `graph` command alone, exactly as written: it prints its own outcome, and an unattended session approves only that form.
 
 This stage runs unattended: where you would ask a person, use `graph block` (see Boundaries) and end the run. Write files in English. When a person is in the conversation, speak to them in their language.
 
