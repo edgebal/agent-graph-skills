@@ -566,6 +566,30 @@ class WorktreeCase(unittest.TestCase):
         self.assertIn("nothing new to carry", out)
         self.assertEqual(self.home("proposed.md").read_text().count("a new rule"), 1)
 
+    def test_carry_refuses_a_file_whose_old_part_was_rewritten(self):
+        self.home("proposed.md").write_text("## earlier\n- a rule\n")
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        (wt / ".graph/proposed.md").write_text("## rewritten\n- a rule, reworded\n- a new rule\n")
+        code, out = self.gw(wt, "carry")
+        self.assertEqual(code, NO, out)
+        self.assertIn("not carried: .graph/proposed.md", out)
+        self.assertEqual(self.home("proposed.md").read_text(), "## earlier\n- a rule\n")
+
+    def test_a_refused_fresh_run_keeps_the_config_its_seal_was_made_with(self):
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        (wt / ".graph/plan.json").write_text(json.dumps(
+            {"goal": "test", "status": "ready", "units": [unit("a", "a.txt"), unit("b", "b.txt")]}))
+        self.assertEqual(self.gw(wt, "seal")[0], OK)
+        self.assertEqual(self.gw(wt, "start", "a")[0], OK)
+        self.set_home_config(max_attempts=7)
+        code, out = self.gw(wt, "init", "--fresh")
+        self.assertEqual(code, HUMAN, out)
+        self.assertNotEqual(json.loads((wt / ".graph/config.json").read_text())["max_attempts"], 7)
+        code, out = self.gw(wt, "start", "b")
+        self.assertEqual(code, OK, out)
+
     def test_carry_takes_the_record_of_the_run(self):
         wt = self.worktree()
         self.gw(wt, "init", "--fresh")

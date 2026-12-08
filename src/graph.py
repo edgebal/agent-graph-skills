@@ -443,6 +443,11 @@ def text_hash(path: Path) -> str:
     return sha(path.read_bytes().replace(b"\r\n", b"\n")) if path.is_file() else "absent"
 
 
+def sent_mark(data: bytes) -> dict:
+    """How much of a file the home already has, and a hash to recognise that part later."""
+    return {"size": len(data), "sha": sha(data)}
+
+
 def sync_from_home(home: Path, fresh: bool) -> None:
     """Bring the home's rules into this worktree without overriding anyone.
 
@@ -479,7 +484,7 @@ def sync_from_home(home: Path, fresh: bool) -> None:
             if not f.exists() and src.is_file():
                 shutil.copyfile(src, f)
                 print(f"{f.as_posix()} copied from the main checkout")
-            carried[f.name] = f.stat().st_size if f.is_file() else 0
+            carried[f.name] = sent_mark(f.read_bytes() if f.is_file() else b"")
     write_json(CARRIED, carried)
 
 
@@ -502,8 +507,6 @@ def run_setup() -> bool:
 def cmd_init(args) -> int:
     STATE.mkdir(exist_ok=True)
     home = home_state()
-    if home is not None:
-        sync_from_home(home, args.fresh)
     if args.fresh:
         left = unfinished_units()
         if left:
@@ -512,6 +515,9 @@ def cmd_init(args) -> int:
                   "person: finish these units, or archive the run themselves with the `abandon` command.")
             return HUMAN
         archive_run()
+    if home is not None:
+        # After the guard: a refused run keeps the config its seal was made with.
+        sync_from_home(home, args.fresh)
     RESULTS.mkdir(exist_ok=True)
     NOTES.mkdir(exist_ok=True)
     if not CONFIG.exists():
@@ -560,12 +566,17 @@ def cmd_carry(_args) -> int:
         return OK
     home.mkdir(exist_ok=True)
     carried = read_json(CARRIED, {}) or {}
-    sent = []
+    sent, rewritten = [], []
     with home_lock(home):
         for f in (PROPOSED, UNSOLVED):
             data = f.read_bytes() if f.is_file() else b""
-            done = carried.get(f.name, 0)
-            new = data[done:] if len(data) >= done else data
+            mark = carried.get(f.name) or sent_mark(b"")
+            if sha(data[:mark["size"]]) != mark["sha"]:
+                # Not an append: the part the home already has was edited, so
+                # the new part cannot be told from the old by position.
+                rewritten.append(f.as_posix())
+                continue
+            new = data[mark["size"]:]
             if new.strip():
                 dest = home / f.name
                 old = dest.read_bytes() if dest.is_file() else b""
@@ -574,7 +585,7 @@ def cmd_carry(_args) -> int:
                         out.write(b"\n")
                     out.write(new if new.endswith(b"\n") else new + b"\n")
                 sent.append(f"{f.name} (+{len(new.splitlines())} lines)")
-            carried[f.name] = len(data)
+            carried[f.name] = sent_mark(data)
         seal = read_json(SEAL)
         if seal and PLAN.is_file():
             stamp = re.sub(r"\D", "", seal.get("sealed_at", ""))[:14]
@@ -589,6 +600,11 @@ def cmd_carry(_args) -> int:
     write_json(CARRIED, carried)
     where = home.as_posix()
     print(f"carried to {where}/: " + "; ".join(sent) if sent else f"nothing new to carry to {where}/")
+    if rewritten:
+        print("not carried: " + ", ".join(rewritten) + ". The part the main checkout already has was edited "
+              "here, so what is new cannot be told apart. Tell the person: copy the new entries to "
+              f"{where}/ by hand.")
+        return NO
     return OK
 
 
