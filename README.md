@@ -132,6 +132,8 @@ summary-slug             returned     contained  round 1  runs 1  needs truncate
 export-helpers           todo         wide       round 0  runs 0  needs truncate-words, summary-slug
 ```
 
+A session that is cut off in the middle of a unit loses nothing. A unit shown as `working` continues with `/graph-work <unit>`, in the same round and with the check runs it has left. One shown as `green` or `exhausted` goes to `/graph-gate <unit>`. `/graph-run` does both before it takes new units.
+
 ### 3. Review and commit
 
 No stage commits. `git status` and `git diff` show the whole run. Run your full suite, read the diff, and commit what you accept.
@@ -232,8 +234,8 @@ python ~/.claude/skills/graph-gate/scripts/graph.py <command>
 
 | Command | Use | Exit code |
 |---|---|---|
-| `ready` | JSON list of unit ids that can run now | 0 |
-| `status --json` | Every unit with its status, lane and round | 0 |
+| `ready` | JSON list of unit ids a worker can take now. A unit whose session was cut off while working comes first. | 0 |
+| `status --json` | Every unit with its status, lane and round, plus `ready` and `awaiting_gate`: units whose worker finished and that no gate has judged. Gate those first. | 0 |
 | `gate <unit>` | The verdict as JSON. Asked again in the same round it repeats the verdict, so a driver can call it directly and run `/graph-gate` only when it wants the note written. | 0 accept, 1 return, 2 needs-human |
 | `seal` | Validate and seal a plan edited by hand | 0 sealed, 1 invalid, 2 plan waits on a person |
 | `decide <unit> accept --reason "..."` | Your call on a unit that is waiting on a person: accept it as it stands. | 0 |
@@ -279,7 +281,7 @@ A unit returned `max_rounds` times goes to a person.
 - The gate trusts `.graph/results/`. A worker that rewrote those files, or the seal, could mislead it, and nothing here prevents that: the skills pre-approve `python`, which can write anywhere. The skills tell workers that `.graph/` is read-only; that is an instruction, not a lock.
 - Independent units are checked for overlapping scope against files that exist when the plan is sealed. Two units that each create the same new file are caught only if both name it literally.
 - One run per checkout. Slices in parallel take a git worktree each; see [Several slices at once](#several-slices-at-once).
-- The units of one slice run one at a time, in that slice's working tree. Running them in parallel would need a worktree per unit and a step that lands each one on the others; neither exists.
+- The units of one slice run one at a time, in that slice's working tree, and the script refuses to open a unit while another is working or waiting for the gate: the gate charges a unit with everything that changed while it was open. Running them in parallel would need a worktree per unit and a step that lands each one on the others; neither exists.
 - A worktree takes the home's rules when a run starts, never in the middle of one. Where git tracks `constraints.md` or `config.json`, a change at home reaches a worktree only through a commit and a merge; until then the run uses the branch's copy and reports the difference.
 - A file that a check writes counts as an edit outside the unit's scope unless git ignores it or it matches `ignored_paths` in the config. The defaults cover Python caches, `.pytest_cache` and `node_modules`; add your build and coverage output there, then seal again.
 - A project install puts the skills inside the target repository, under `.claude/skills/`. Updating them while a unit is between `start` and `gate` shows up as edits outside its scope, so update between runs.

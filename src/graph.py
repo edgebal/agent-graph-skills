@@ -565,9 +565,10 @@ def cmd_carry(_args) -> int:
         print("nothing to carry: this is the main checkout, and its .graph/ already keeps what the runs learn.")
         return OK
     home.mkdir(exist_ok=True)
-    carried = read_json(CARRIED, {}) or {}
     sent, rewritten = [], []
     with home_lock(home):
+        # Read under the lock: two carries from one worktree must not start from the same mark.
+        carried = read_json(CARRIED, {}) or {}
         for f in (PROPOSED, UNSOLVED):
             data = f.read_bytes() if f.is_file() else b""
             mark = carried.get(f.name) or sent_mark(b"")
@@ -577,15 +578,19 @@ def cmd_carry(_args) -> int:
                 rewritten.append(f.as_posix())
                 continue
             new = data[mark["size"]:]
-            if new.strip():
-                dest = home / f.name
-                old = dest.read_bytes() if dest.is_file() else b""
+            block = new if new.endswith(b"\n") else new + b"\n"
+            dest = home / f.name
+            old = dest.read_bytes() if dest.is_file() else b""
+            # A block the home already holds was delivered by a carry that stopped
+            # before it could record the mark; delivering it again would duplicate it.
+            if new.strip() and block not in old:
                 with open(dest, "ab") as out:
                     if old and not old.endswith(b"\n"):
                         out.write(b"\n")
-                    out.write(new if new.endswith(b"\n") else new + b"\n")
+                    out.write(block)
                 sent.append(f"{f.name} (+{len(new.splitlines())} lines)")
             carried[f.name] = sent_mark(data)
+            write_json(CARRIED, carried)
         seal = read_json(SEAL)
         if seal and PLAN.is_file():
             stamp = re.sub(r"\D", "", seal.get("sealed_at", ""))[:14]
@@ -597,7 +602,6 @@ def cmd_carry(_args) -> int:
                 if d.is_dir():
                     shutil.copytree(d, dest / d.name, dirs_exist_ok=True)
             sent.append(f"the run record, to runs/{dest.name}/")
-    write_json(CARRIED, carried)
     where = home.as_posix()
     print(f"carried to {where}/: " + "; ".join(sent) if sent else f"nothing new to carry to {where}/")
     if rewritten:
@@ -654,13 +658,23 @@ def cmd_seal(_args) -> int:
 
 
 def ready_units(plan: dict) -> list[str]:
-    out = []
+    """Units a worker can take now.
+
+    A unit left `working` comes first: its session was cut off, and `start`
+    hands the same round back with the check runs it has left.
+    """
+    out = [u["id"] for u in plan.get("units", []) if status_of(u["id"]) == "working"]
     for u in plan.get("units", []):
         if status_of(u["id"]) not in ("todo", "returned"):
             continue
         if all(status_of(n["unit"]) == "accepted" for n in u.get("needs", [])):
             out.append(u["id"])
     return out
+
+
+def awaiting_gate(plan: dict) -> list[str]:
+    """Units whose worker finished, green or out of check runs, and that no gate has judged."""
+    return [u["id"] for u in plan.get("units", []) if status_of(u["id"]) in ("green", "exhausted")]
 
 
 def cmd_ready(_args) -> int:
@@ -718,6 +732,14 @@ def cmd_start(args) -> int:
         waiting = [n["unit"] for n in unit.get("needs", []) if status_of(n["unit"]) != "accepted"]
         if waiting:
             die("this unit waits on: " + ", ".join(waiting))
+        # The gate blames a unit for everything that changed while it was open,
+        # so a second open unit would have its files charged to the first.
+        still_open = [f"{u['id']} ({status_of(u['id'])})" for u in plan.get("units", [])
+                      if u["id"] != args.unit and status_of(u["id"]) in ("working", "green", "exhausted")]
+        if still_open:
+            die("one unit at a time: " + ", ".join(still_open) + " is still open. "
+                "A working unit goes back to its worker and a green or exhausted one to the gate; "
+                "then start this one.")
         if res["round"] >= round_cap(res, cfg):
             res["status"] = "needs-human"
             save_result(res)
@@ -726,6 +748,9 @@ def cmd_start(args) -> int:
         res["base"] = next_base(res)
         res["status"] = "working"
         save_result(res)
+    else:
+        print("RESUMED   an earlier session opened this round and was cut off. The files in scope may hold "
+              "its unfinished edits, and the check runs it used are spent.")
     print(brief(unit, res, cfg))
     return OK
 
@@ -890,7 +915,8 @@ def cmd_status(args) -> int:
                      "round": r["round"], "check_runs": len(r["attempts"]),
                      "needs": [n["unit"] for n in u.get("needs", [])]})
     if args.json:
-        print(json.dumps({"goal": plan.get("goal"), "ready": ready_units(plan), "units": rows}, indent=2))
+        print(json.dumps({"goal": plan.get("goal"), "awaiting_gate": awaiting_gate(plan),
+                          "ready": ready_units(plan), "units": rows}, indent=2))
         return OK
     for r in rows:
         needs = f"  needs {', '.join(r['needs'])}" if r["needs"] else ""

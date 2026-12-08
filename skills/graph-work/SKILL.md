@@ -27,7 +27,7 @@ This stage runs unattended: where you would ask a person, use `graph block` (see
 
 ## Steps
 
-1. **Open the round.** Run `graph start $ARGUMENTS`. It prints your brief: intent, scope, check, what you need from other units, and a return note when the gate sent this unit back. A non-zero exit means the unit cannot run now: report its message and end the run.
+1. **Open the round.** Run `graph start $ARGUMENTS`. It prints your brief: intent, scope, check, what you need from other units, and a return note when the gate sent this unit back. A first line starting with RESUMED means an earlier session was cut off inside this round: you continue its work with the check runs it left. A non-zero exit means the unit cannot run now: report its message and end the run.
 
 2. **Read before writing.** Read the check files, the files in scope, and each artifact listed under NEEDS. A return note is the whole job for this round: fix what it names, inside the boundary it sets. Done when you can say what the check asserts and which change will satisfy it.
 

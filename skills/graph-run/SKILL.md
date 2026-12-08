@@ -41,9 +41,11 @@ Speak to the person in their language. Relay every verdict as the script gave it
 
 ## Loop
 
-Repeat until `graph ready` prints `[]`:
+First settle what an earlier session left behind. The `awaiting_gate` list in `graph status --json` holds units whose worker finished and whose session ended before the gate: for each id, run `graph gate <id>` and handle the verdict as in step 3.
 
-1. Run `graph ready` and take the first unit id.
+Then repeat until `graph ready` prints `[]`:
+
+1. Run `graph ready` and take the first unit id. A unit whose worker was cut off comes first, and its next worker continues the same round.
 2. Invoke `graph-work` with that id.
 3. Run `graph gate <id>` and read the verdict.
    - **accept**: go on to the next unit.
@@ -59,3 +61,4 @@ Run `graph status --json` and `git status --short`.
 
 - **Every unit is accepted.** Invoke `graph-learn`. Then report: the units and how many rounds each took, the files the run changed, and what `graph-learn` proposed. Close by saying that nothing is committed: reviewing the diff, running the full suite and committing are the person's.
 - **Some units are waiting on a person.** Report each one with its reason and its note, `.graph/notes/<id>.md`, and what they can do: fix what the note names and run `graph decide <id> reopen --reason "..."`, or run `graph decide <id> accept --reason "..."`, then `/graph-run` again to continue. Leave `graph-learn` for the invocation that finishes the run.
+- **Anything else.** A unit that is neither accepted nor waiting on a person means the loop stopped early: report each unit's status as `graph status --json` gives it and what stopped the loop, and say that `/graph-run` continues from there.

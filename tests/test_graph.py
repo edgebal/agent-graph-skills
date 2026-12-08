@@ -147,6 +147,64 @@ class GraphCase(unittest.TestCase):
         self.assertEqual((code, v["verdict"]), (OK, "accept"))
         self.assertEqual(json.loads(self.g("ready")[1]), ["b"])
 
+    # -- a session cut off in the middle of a unit
+    def status(self):
+        return json.loads(self.g("status", "--json")[1])
+
+    def test_a_unit_cut_off_while_working_is_ready_again_in_the_same_round(self):
+        self.sealed(unit("a", "a.txt"),
+                    unit("b", "b.txt", needs=[{"unit": "a", "artifact": "a.txt on disk"}]))
+        self.g("start", "a")
+        self.assertEqual(self.g("check", "a")[0], NO)
+        self.assertEqual(json.loads(self.g("ready")[1]), ["a"])
+        code, out = self.g("start", "a")
+        self.assertEqual(code, OK, out)
+        self.assertTrue(out.startswith("RESUMED"), out)
+        self.assertIn("round 1 of 3, 2 check run(s) left", out)
+        self.write("a.txt", "done")
+        self.assertEqual(self.g("check", "a")[0], OK)
+        self.assertEqual(self.gate("a")[1]["verdict"], "accept")
+        self.assertEqual(json.loads(self.g("ready")[1]), ["b"])
+
+    def test_a_first_start_is_not_called_resumed(self):
+        self.sealed(unit("a", "a.txt"))
+        self.assertNotIn("RESUMED", self.g("start", "a")[1])
+
+    def test_a_unit_cut_off_after_green_is_listed_for_the_gate(self):
+        self.sealed(unit("a", "a.txt"), unit("b", "b.txt"))
+        self.g("start", "a")
+        self.write("a.txt", "done")
+        self.g("check", "a")
+        st = self.status()
+        self.assertEqual(st["awaiting_gate"], ["a"])
+        self.assertEqual(st["ready"], ["b"])
+        self.assertEqual(self.gate("a")[1]["verdict"], "accept")
+        self.assertEqual(self.status()["awaiting_gate"], [])
+
+    def test_a_second_unit_cannot_open_while_one_is_still_open(self):
+        self.sealed(unit("a", "a.txt"), unit("b", "b.txt"))
+        self.g("start", "a")
+        code, out = self.g("start", "b")
+        self.assertEqual(code, STATE_ERR)
+        self.assertIn("one unit at a time: a (working)", out)
+        self.write("a.txt", "done")
+        self.g("check", "a")
+        code, out = self.g("start", "b")
+        self.assertEqual(code, STATE_ERR)
+        self.assertIn("a (green)", out)
+        self.assertEqual(self.gate("a")[1]["verdict"], "accept")
+        self.assertEqual(self.g("start", "b")[0], OK)
+
+    def test_a_unit_cut_off_after_exhausting_is_listed_for_the_gate(self):
+        self.sealed(unit("a", "a.txt"))
+        self.g("start", "a")
+        for _ in range(3):
+            self.g("check", "a")
+        st = self.status()
+        self.assertEqual((st["awaiting_gate"], st["ready"]), (["a"], []))
+        self.assertEqual(self.gate("a")[1]["verdict"], "needs-human")
+        self.assertEqual(self.status()["awaiting_gate"], [])
+
     def test_edit_outside_scope_is_returned_even_when_green(self):
         self.sealed(unit("a", "a.txt"))
         self.g("start", "a")
@@ -566,6 +624,31 @@ class WorktreeCase(unittest.TestCase):
         self.assertIn("nothing new to carry", out)
         self.assertEqual(self.home("proposed.md").read_text().count("a new rule"), 1)
 
+    def test_a_carry_that_died_before_recording_does_not_deliver_twice(self):
+        self.home("proposed.md").write_text("## earlier\n- a rule\n")
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        before = (wt / ".graph/carried.json").read_text()
+        with (wt / ".graph/proposed.md").open("a") as f:
+            f.write("## today\n- a new rule\n")
+        self.assertEqual(self.gw(wt, "carry")[0], OK)
+        (wt / ".graph/carried.json").write_text(before)  # as if it stopped right after the append
+        code, out = self.gw(wt, "carry")
+        self.assertEqual(code, OK, out)
+        self.assertEqual(self.home("proposed.md").read_text(), "## earlier\n- a rule\n## today\n- a new rule\n")
+        self.assertIn("nothing new to carry", self.gw(wt, "carry")[1])
+
+    def test_two_carries_from_one_worktree_deliver_once(self):
+        wt = self.worktree()
+        self.gw(wt, "init", "--fresh")
+        (wt / ".graph/proposed.md").write_text("## today\n- a new rule\n" * 40)
+        procs = [subprocess.Popen([sys.executable, GRAPH, "carry"], cwd=wt, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT) for _ in range(3)]
+        for p in procs:
+            p.communicate()
+            self.assertEqual(p.returncode, OK)
+        self.assertEqual(self.home("proposed.md").read_text(), "## today\n- a new rule\n" * 40)
+
     def test_carry_refuses_a_file_whose_old_part_was_rewritten(self):
         self.home("proposed.md").write_text("## earlier\n- a rule\n")
         wt = self.worktree()
@@ -587,8 +670,10 @@ class WorktreeCase(unittest.TestCase):
         code, out = self.gw(wt, "init", "--fresh")
         self.assertEqual(code, HUMAN, out)
         self.assertNotEqual(json.loads((wt / ".graph/config.json").read_text())["max_attempts"], 7)
-        code, out = self.gw(wt, "start", "b")
-        self.assertEqual(code, OK, out)
+        (wt / "a.txt").write_text("done")
+        self.assertEqual(self.gw(wt, "check", "a")[0], OK)
+        code, out = self.gw(wt, "gate", "a")
+        self.assertEqual(code, OK, out)  # a broken seal would send it to a person
 
     def test_carry_takes_the_record_of_the_run(self):
         wt = self.worktree()
