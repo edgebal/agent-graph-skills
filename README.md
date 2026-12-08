@@ -1,0 +1,129 @@
+# agent-graph-skills
+
+Four Claude Code skills that run as stages of a graph of loops, each carrying a script that holds every decision with a single right answer.
+
+| Stage | Skill | What it does | Who decides |
+|---|---|---|---|
+| 1 | `/graph-split <goal>` | Cuts a goal into units. Writes each unit's check first, confirms it is red, seals the plan. | Model cuts; script validates and seals |
+| 2 | `/graph-work <unit>` | Runs one unit: edit, check, correct, up to three check runs. | Model edits; script counts and records |
+| 3 | `/graph-gate <unit>` | Accepts, returns or escalates the unit. Writes the note for whoever acts next. | Script decides; model writes the note |
+| 4 | `/graph-learn` | Turns the run's history into proposed constraints and a list of unsolved units. | Model proposes; a person approves |
+
+The stages share no conversation. They talk through files in `.graph/` at the root of the target repository. No stage commits, pushes, merges or deploys: accepted work stays in the working tree.
+
+## Install
+
+With the [skills CLI](https://github.com/vercel-labs/skills):
+
+```
+npx skills add edgebal/agent-graph-skills -g -a claude-code
+```
+
+`-g` installs for every project, under `~/.claude/skills/`. Leave it out to install into the current project's `.claude/skills/` and record the install in `skills-lock.json`.
+
+## Update
+
+```
+npx skills update -g
+```
+
+Use `-p` instead of `-g` for a project install. The CLI compares each installed skill with the default branch of this repository and reinstalls the ones that changed.
+
+## Requirements
+
+Claude Code, Python 3.9 or later on `PATH`, and a git repository with at least one commit. The gate uses git to see which files a unit changed.
+
+## Running a stage
+
+Type the skill in a Claude Code session opened at the root of the target repository:
+
+```
+/graph-split Add a truncate_words helper and export it
+/graph-work truncate-words
+/graph-gate truncate-words
+/graph-learn
+```
+
+Or run it unattended:
+
+```
+claude -p "/graph-split <goal>" --permission-mode acceptEdits --permission-prompts none --output-format json
+claude -p "/graph-work <unit-id>" --permission-mode acceptEdits --permission-prompts none --output-format json
+claude -p "/graph-gate <unit-id>" --permission-mode acceptEdits --permission-prompts none --output-format json
+claude -p "/graph-learn" --permission-mode acceptEdits --permission-prompts none --output-format json
+```
+
+`acceptEdits` lets a stage write files. `--permission-prompts none` denies anything else that would ask. Each skill pre-approves `python ...` so it can call its script; a repository whose checks need another program (`npm`, `cargo`) works because the script runs the check, not the model.
+
+The JSON on stdout carries `result`, `num_turns`, `permission_denials` and `total_cost_usd`.
+
+## What a driver needs from the script
+
+Every skill folder holds the same `scripts/graph.py`. From the root of the target repository:
+
+```
+python ~/.claude/skills/graph-gate/scripts/graph.py <command>
+```
+
+| Command | Use | Exit code |
+|---|---|---|
+| `ready` | JSON list of unit ids that can run now | 0 |
+| `status --json` | Every unit with its status, lane and round | 0 |
+| `gate <unit>` | The verdict as JSON. Asked again in the same round it repeats the verdict, so a driver can call it directly and run `/graph-gate` only when it wants the note written. | 0 accept, 1 return, 2 needs-human |
+| `seal` | Validate and seal a plan edited by hand | 0 sealed, 1 invalid, 2 plan waits on a person |
+| `decide <unit> accept --reason "..."` | Your call on a unit that is waiting on a person: accept it as it stands. | 0 |
+| `decide <unit> reopen --reason "..."` | Your call: send it back to a worker with a fresh set of rounds. Put instructions in `.graph/notes/<unit>.md`, and seal again if you changed its check or plan entry. | 0 |
+
+Exit code 64 from any command means it does not apply to the current state.
+
+`init`, `start`, `check`, `block`, `notice`, `show` and `history` are called by the skills. `decide` is yours alone: no skill mentions it.
+
+## State
+
+| File | Written by | Holds |
+|---|---|---|
+| `.graph/config.json` | `init`; you | Attempt and round caps, the full-suite command, `wide_paths`, `closed_paths` |
+| `.graph/plan.json` | split | Goal and units: scope, check, needs, lane |
+| `.graph/seal.json` | `seal` | Hashes of each unit's plan entry, its check files and the config |
+| `.graph/results/<unit>.json` | script | Every check run and every verdict for the unit |
+| `.graph/notes/<unit>.md` | gate | The note for the next worker or for a person |
+| `.graph/proposed.md` | learn | Proposed constraints, dated |
+| `.graph/unsolved.md` | learn | Units that ended exhausted or with a person |
+| `.graph/constraints.md` | you | Rules the splitter obeys. Move a proposal here to adopt it. |
+| `.graph/runs/<timestamp>/` | `init --fresh` | The plan, seal, results and notes of earlier runs |
+
+## How the gate decides
+
+In this order, stopping at the first that applies:
+
+1. A sealed check file, the unit's plan entry or the config changed: **needs-human**.
+2. The worker spent its three check runs without going green: **needs-human**. The plan is suspect.
+3. The check, run again by the gate, is red: **return**.
+4. A file outside the unit's scope changed: **return**, even when the check is green.
+5. The change touches a `closed_paths` pattern, or the unit's lane is `closed`: **needs-human**. This lane does not open.
+6. The lane is `wide`: the full suite must be green and the unit must never have been returned; otherwise **return** or **needs-human**.
+7. Otherwise: **accept**.
+
+A unit returned `max_rounds` times goes to a person.
+
+## Limits
+
+- The gate trusts `.graph/results/`. A worker that rewrote those files, or the seal, could mislead it, and nothing here prevents that: the skills pre-approve `python`, which can write anywhere. The skills tell workers that `.graph/` is read-only; that is an instruction, not a lock.
+- Independent units are checked for overlapping scope against files that exist when the plan is sealed. Two units that each create the same new file are caught only if both name it literally.
+- Units run in one working tree, one at a time. Running independent units in parallel needs one worktree each and a merge step; neither exists yet.
+- Check output is captured as stdout followed by stderr, last 30 lines.
+
+## Developing
+
+`src/graph.py` is the source of the script. The skills CLI installs one skill folder at a time and nothing beside it, so each skill carries its own copy:
+
+```
+python tools/sync.py
+python -m unittest discover -s tests
+```
+
+The tests fail when a copy is stale.
+
+## License
+
+MIT
