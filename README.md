@@ -82,7 +82,7 @@ Exit code 64 from any command means it does not apply to the current state.
 
 | File | Written by | Holds |
 |---|---|---|
-| `.graph/config.json` | `init`; you | Attempt and round caps, the full-suite command, `wide_paths`, `closed_paths` |
+| `.graph/config.json` | `init`; you | Attempt and round caps, the full-suite command, `wide_paths`, `closed_paths`, `ignored_paths` |
 | `.graph/plan.json` | split | Goal and units: scope, check, needs, lane |
 | `.graph/seal.json` | `seal` | Hashes of each unit's plan entry, its check files and the config |
 | `.graph/results/<unit>.json` | script | Every check run and every verdict for the unit |
@@ -111,6 +111,8 @@ A unit returned `max_rounds` times goes to a person.
 - The gate trusts `.graph/results/`. A worker that rewrote those files, or the seal, could mislead it, and nothing here prevents that: the skills pre-approve `python`, which can write anywhere. The skills tell workers that `.graph/` is read-only; that is an instruction, not a lock.
 - Independent units are checked for overlapping scope against files that exist when the plan is sealed. Two units that each create the same new file are caught only if both name it literally.
 - Units run in one working tree, one at a time. Running independent units in parallel needs one worktree each and a merge step; neither exists yet.
+- A file that a check writes counts as an edit outside the unit's scope unless git ignores it or it matches `ignored_paths` in the config. The defaults cover Python caches, `.pytest_cache` and `node_modules`; add your build and coverage output there, then seal again.
+- A project install puts the skills inside the target repository, under `.claude/skills/`. Updating them while a unit is between `start` and `gate` shows up as edits outside its scope, so update between runs.
 - Check output is captured as stdout followed by stderr, last 30 lines.
 
 ## Developing

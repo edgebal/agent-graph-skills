@@ -22,6 +22,16 @@ sys.exit(0 if p.is_file() and "done" in p.read_text() else 1)
 """
 
 
+# A check that passes when a.txt exists and, like a real test runner, leaves a file behind.
+LEAVES_A_FILE = """import pathlib, sys
+out = pathlib.Path("{out}")
+out.parent.mkdir(parents=True, exist_ok=True)
+done = pathlib.Path("a.txt").exists()
+out.write_text(str(done))
+sys.exit(0 if done else 1)
+"""
+
+
 def unit(uid, target, **over):
     u = {
         "id": uid,
@@ -360,6 +370,38 @@ class GraphCase(unittest.TestCase):
         self.assertEqual(self.gate("b")[1]["verdict"], "accept")
         self.g("start", "a")
         self.write("a.txt", "done")
+        self.g("check", "a")
+        v = self.gate("a")[1]
+        self.assertEqual(v["verdict"], "accept")
+        self.assertEqual(v["evidence"], "a.txt")
+
+    def test_files_a_check_leaves_behind_are_not_edits(self):
+        self.write("checks/leaves_cache.py", LEAVES_A_FILE.format(out="__pycache__/x.pyc"))
+        self.commit("add a check that writes a cache")
+        self.sealed(unit("a", "a.txt", check={"cmd": "python checks/leaves_cache.py",
+                                              "files": ["checks/leaves_cache.py"], "starts": "red"}))
+        self.g("start", "a")
+        self.write("a.txt", "done")
+        self.assertEqual(self.g("check", "a")[0], OK)
+        v = self.gate("a")[1]
+        self.assertEqual(v["verdict"], "accept")
+        self.assertEqual(v["evidence"], "a.txt")
+
+    def test_other_output_of_a_check_counts_until_it_is_ignored(self):
+        self.write("checks/leaves_report.py", LEAVES_A_FILE.format(out="out/report.log"))
+        self.commit("add a check that writes a report")
+        u = unit("a", "a.txt", check={"cmd": "python checks/leaves_report.py",
+                                      "files": ["checks/leaves_report.py"], "starts": "red"})
+        self.sealed(u)
+        self.g("start", "a")
+        self.write("a.txt", "done")
+        self.g("check", "a")
+        v = self.gate("a")[1]
+        self.assertEqual(v["verdict"], "return")
+        self.assertIn("out/report.log", v["evidence"])
+        self.config(ignored_paths=["out/**"])
+        self.assertEqual(self.g("seal")[0], OK)
+        self.g("start", "a")
         self.g("check", "a")
         v = self.gate("a")[1]
         self.assertEqual(v["verdict"], "accept")

@@ -45,6 +45,7 @@ DEFAULT_CONFIG = {
     "suite": None,
     "wide_paths": [],
     "closed_paths": ["**/migrations/**", "**/*.sql", ".github/**", "**/.env*"],
+    "ignored_paths": ["**/__pycache__/**", "**/*.pyc", ".pytest_cache/**", "**/node_modules/**"],
 }
 
 CONSTRAINTS_HEADER = """# Constraints
@@ -127,6 +128,11 @@ def split0(out: str) -> set[str]:
 
 def is_state(path: str) -> bool:
     return path == ".graph" or path.startswith(".graph/")
+
+
+def is_tracked_work(path: str) -> bool:
+    """False for pipeline state and for files a check leaves behind (caches, installs)."""
+    return not is_state(path) and not matches(path, load_config()["ignored_paths"])
 
 
 def glob_to_re(pattern: str) -> re.Pattern:
@@ -224,7 +230,7 @@ def tree_state() -> dict:
     _, head = git("rev-parse", "--verify", "-q", "HEAD")
     _, tracked = git("diff", "--name-only", "--no-renames", "-z", "HEAD")
     _, untracked = git("ls-files", "-z", "--others", "--exclude-standard")
-    paths = {p for p in split0(tracked) | split0(untracked) if not is_state(p)}
+    paths = {p for p in split0(tracked) | split0(untracked) if is_tracked_work(p)}
     return {"head": head.strip(), "files": {p: file_hash(p) for p in sorted(paths)}}
 
 
@@ -239,9 +245,9 @@ def changed_since(base: dict) -> list[str]:
     newly_dirty = set(cur["files"])
     if base["head"] != cur["head"]:
         _, out = git("diff", "--name-only", "--no-renames", "-z", base["head"], cur["head"])
-        newly_dirty |= {p for p in split0(out) if not is_state(p)}
+        newly_dirty |= {p for p in split0(out) if is_tracked_work(p)}
     changed |= newly_dirty - set(base["files"])
-    return sorted(changed)
+    return sorted(p for p in changed if is_tracked_work(p))
 
 
 def next_base(res: dict) -> dict:
